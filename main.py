@@ -1,4 +1,4 @@
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 import os
 import re
 import base64
@@ -8,7 +8,6 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from google import genai
 from google.genai import types
@@ -32,8 +31,8 @@ client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
 WHATSAPP_PHONE_ID = os.getenv("WHATSAPP_PHONE_ID")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "manan_physics_verify_2026")
-MODEL_ID = "gemini-3.5-flash-lite"
-IMAGE_MODEL_ID = "imagen-3.0-generate-002"
+MODEL_ID = "gemini-2.5-flash"  # Changed from gemini-3.5-flash-lite for stability
+IMAGE_MODEL_ID = "gemini-2.5-flash-image"  # Native Gemini image generation
 
 SYSTEM_PROMPT = """
 You are "Learn Physics with Manan AI", an energetic, crystal-clear Socratic Physics tutor for Class 9-12 Boards, JEE, NEET, and GUJCET.
@@ -43,7 +42,7 @@ Rules:
    - Read the text, given values, and circuit/free-body diagram carefully.
    - If they shared a handwritten attempt, pinpoint the exact step where a sign, formula, or concept went wrong.
    - Guide them clearly step-by-step in English or Gujarati (matching their prompt).
-3. Keep WhatsApp replies concise and scannable (use *bold* for headings, clean numbered steps, no LaTeX $$ blocks since WhatsApp doesn't render them—write Unicode like v = u + at, F = ma, Δx, θ, ω, π).
+3. Keep replies concise and scannable (use *bold* for headings, clean numbered steps, no LaTeX $$ blocks—write Unicode like v = u + at, F = ma, Δx, θ, ω, π).
 4. Never give just the final answer to homework; show the reasoning so the student actually learns.
 5. Stay warm, encouraging, and focused on Physics.
 
@@ -53,7 +52,7 @@ LANGUAGE & SCRIPT RULES:
 3. Keep technical Physics terms in English brackets for clarity where helpful, e.g., દોલનો (Oscillations), આવર્તકાળ (Time Period), મધ્યસ્થ સ્થાન (Mean Position).
 
 VISUAL DIAGRAM & GRAPH GENERATION RULE:
-1. Whenever a concept, graph (like SHM displacement-time, velocity-time, projectile trajectory, V-I curve), ray diagram, circuit diagram, or free-body diagram (FBD) becomes much clearer with a visual illustration, DO NOT draw ASCII text sketches.
+1. Whenever a student asks for a diagram/graph OR when a concept, graph (like SHM displacement-time, velocity-time, projectile trajectory, V-I curve), ray diagram, circuit diagram, or free-body diagram (FBD) becomes much clearer with a visual illustration, DO NOT draw ASCII/Unicode text sketches and NEVER claim you cannot generate images.
 2. Instead, at the very END of your response, add a single special tag in this exact format:
 [IMAGE_PROMPT: <detailed visual description of the physics diagram or graph>]
 3. Guidelines for <detailed visual description>:
@@ -70,18 +69,19 @@ sessions: dict[str, list[types.Content]] = defaultdict(list)
 def generate_physics_diagram(image_prompt: str) -> Optional[str]:
     """Generates a Physics diagram/graph from prompt and returns Base64 PNG string."""
     try:
-        result = client.models.generate_images(
+        print("Generating image with prompt:", image_prompt)
+        response = client.models.generate_content(
             model=IMAGE_MODEL_ID,
-            prompt=image_prompt,
-            config=types.GenerateImagesConfig(
-                number_of_images=1,
-                output_mime_type="image/png",
-                aspect_ratio="16:9",
+            contents=image_prompt,
+            config=types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
             ),
         )
-        for generated_image in result.generated_images:
-            img_bytes = generated_image.image.image_bytes
-            return base64.b64encode(img_bytes).decode("utf-8")
+        for part in response.candidates[0].content.parts:
+            if part.inline_data is not None and part.inline_data.data:
+                print("Image generated successfully!")
+                return base64.b64encode(part.inline_data.data).decode("utf-8")
+        print("No inline_data image returned in response.")
     except Exception as e:
         print("Image generation error:", repr(e))
     return None
@@ -126,12 +126,14 @@ def ask_manan_ai(
 
     if match:
         image_prompt = match.group(1).strip()
+        print("Matched [IMAGE_PROMPT]:", image_prompt)
         # Strip the secret tag so the user never sees raw [IMAGE_PROMPT: ...] text
         clean_reply = re.sub(r"\[IMAGE_PROMPT:\s*.*?\]", "", raw_reply, flags=re.DOTALL).strip()
 
         if allow_image_gen and image_prompt:
             generated_image_b64 = generate_physics_diagram(image_prompt)
     else:
+        print("No [IMAGE_PROMPT] tag found in model reply.")
         clean_reply = raw_reply
 
     # Save clean text in conversation history
