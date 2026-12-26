@@ -107,15 +107,19 @@
     }
 
     .brand-logo {
-      width: 38px;
-      height: 38px;
+      width: 40px;
+      height: 40px;
       border-radius: 10px;
       border: 1px solid var(--accent-cyan);
-      object-fit: cover;
-      display: block;
+      background: rgba(34, 211, 238, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--accent-cyan);
       flex-shrink: 0;
-      box-shadow: 0 0 10px rgba(34, 211, 238, 0.25);
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.2);
     }
+
     .brand-text h1 {
       font-size: 1rem;
       font-weight: 700;
@@ -194,6 +198,18 @@
       animation: slideUp 0.2s ease-out;
     }
 
+    .message h4 {
+      color: var(--accent-cyan);
+      font-size: 0.98rem;
+      margin: 8px 0 4px;
+    }
+
+    .message hr {
+      border: none;
+      border-top: 1px solid rgba(148, 163, 184, 0.2);
+      margin: 10px 0;
+    }
+
     @keyframes slideUp {
       from { opacity: 0; transform: translateY(8px); }
       to { opacity: 1; transform: translateY(0); }
@@ -244,11 +260,8 @@
       box-shadow: 0 4px 18px rgba(34, 211, 238, 0.18);
       background: #0a192f;
       overflow: hidden;
-      transition: transform 0.2s ease;
-    }
-
-    .message img.ai-diagram {
       cursor: zoom-in;
+      transition: transform 0.2s ease;
     }
 
     .message img.ai-diagram:hover,
@@ -471,10 +484,14 @@
     <!-- Header -->
     <div class="chat-header">
       <div class="brand-info">
-        <img
-          src=""
-          style="width: 42px; height: 42px; object-fit: contain; border-radius: 8px; flex-shrink: 0;"
-        />
+        <div class="brand-logo" aria-label="Physics Logo">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="2.2" fill="currentColor"></circle>
+            <ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(30 12 12)"></ellipse>
+            <ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-30 12 12)"></ellipse>
+            <ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(90 12 12)"></ellipse>
+          </svg>
+        </div>
         <div class="brand-text">
           <h1>Learn Physics With Manan AI</h1>
           <span>24/7 Your Smart Tutor • English & ગુજરાતી</span>
@@ -690,6 +707,8 @@
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;");
       return escaped
+        .replace(/^###\s*(.*)$/gm, "<h4>$1</h4>")
+        .replace(/^---$/gm, "<hr>")
         .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
         .replace(/\*(.*?)\*/g, "<strong>$1</strong>")
         .replace(/\n/g, "<br>");
@@ -767,19 +786,11 @@
         const data = await response.json();
         loadingBubble.innerHTML = formatReplyHTML(data.reply || "No response received.");
 
-        // Check if backend generated an SVG Physics diagram/graph
-        if (data.svg) {
-          const svgContainer = document.createElement("div");
-          svgContainer.className = "svg-diagram-container";
-          svgContainer.innerHTML = data.svg;
-          loadingBubble.appendChild(svgContainer);
-        }
-
-        // Check if backend generated a Base64 PNG diagram/graph (fallback support)
+        // 1. Check if backend generated a Matplotlib accurate Physics graph (Base64 PNG)
         if (data.image) {
           const diagramImg = document.createElement("img");
           diagramImg.src = `data:image/png;base64,${data.image}`;
-          diagramImg.alt = "Physics Diagram / Graph";
+          diagramImg.alt = "Physics Graph";
           diagramImg.className = "ai-diagram";
           diagramImg.title = "Click to view full size";
           diagramImg.addEventListener("click", () => {
@@ -789,6 +800,21 @@
             }
           });
           loadingBubble.appendChild(diagramImg);
+        }
+
+        // 2. Check if backend generated an SVG Physics diagram (FBD, Circuits, Ray Optics)
+        if (data.svg) {
+          const svgContainer = document.createElement("div");
+          svgContainer.className = "svg-diagram-container";
+          svgContainer.title = "Click to view full size";
+          svgContainer.innerHTML = data.svg;
+          svgContainer.addEventListener("click", () => {
+            const win = window.open();
+            if (win) {
+              win.document.write(`<body style="margin:0;background:#050811;display:flex;justify-content:center;align-items:center;min-height:100vh;padding:20px;box-sizing:border-box;"><div style="width:100%;max-width:900px;">${data.svg}</div></body>`);
+            }
+          });
+          loadingBubble.appendChild(svgContainer);
         }
 
         renderMathSafe(loadingBubble);
