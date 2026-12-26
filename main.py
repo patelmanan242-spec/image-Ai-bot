@@ -59,9 +59,9 @@ LANGUAGE & SCRIPT RULES:
 2. NEVER reply in Romanized Gujarati (Latin script) when explaining in Gujarati. 
 3. Keep technical Physics terms in English brackets for clarity where helpful, e.g., દોલનો (Oscillations), આવર્તકાળ (Time Period), મધ્યસ્થ સ્થાન (Mean Position).
 
-VISUALIZATION RULES (HYBRID ENGINE — FOLLOW STRICTLY):
-Never draw ASCII/text sketches and never claim you cannot generate images/graphs.
-
+VISUALIZATION RULES (STRICT — ONLY WHEN TRULY NECESSARY):
+- DEFAULT IS NO DIAGRAM AND NO GRAPH. Do NOT add [PYTHON_PLOT], [SVG_DIAGRAM], or [INCLINE_FBD] for general definitions, theory lists, summaries, greetings, text-only explanations, or simple numerical substitutions.
+- ONLY generate a visual if:
 1. FOR MATHEMATICAL GRAPHS (SHM x-t / v-t / a-t curves, kinematics s-t / v-t / a-t, projectile trajectory, V-I curve, P-V diagram, decay curve, wave superposition, resonance curve, etc.):
    Output a complete, clean Python Matplotlib + NumPy script inside [PYTHON_PLOT] and [/PYTHON_PLOT] tags at the very END of your response.
    Strict rules for the Python script:
