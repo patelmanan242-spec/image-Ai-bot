@@ -3,6 +3,8 @@ import os
 import re
 import io
 import base64
+import math
+import json
 from collections import defaultdict
 from typing import Optional, Tuple
 import httpx
@@ -76,15 +78,31 @@ Never draw ASCII/text sketches and never claim you cannot generate images/graphs
 2. FOR CONCEPTUAL FIGURES & DIAGRAMS (Free-Body Diagrams / FBD, inclined plane, pulley systems, electrical circuits, ray optics / mirrors / lenses, spring-mass systems, vectors):
    Output a clean vector SVG inside [SVG_DIAGRAM] and [/SVG_DIAGRAM] tags at the very END of your response.
    Strict rules for SVG:
+   - Do NOT wrap in ```svg or ```xml fences.
    - Start with: <svg viewBox="0 0 600 350" xmlns="http://www.w3.org/2000/svg" style="background:#0a192f; border-radius:10px; width:100%; height:auto;">
+   - Always define an arrowhead marker inside <defs>:
+     <defs>
+       <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+         <path d="M 0 1 L 10 5 L 0 9 z" fill="#fee440"/>
+       </marker>
+     </defs>
+   - Use marker-end="url(#arrow)" on EVERY force/vector arrow so arrowheads point cleanly along the line.
    - Background: dark navy (#0a192f).
    - Main outlines / wires / surfaces: glowing cyan (#00f5d4), stroke-width="2.5".
-   - Vectors / force arrows / rays / highlights: neon yellow (#fee440).
-   - Labels: crisp white (#f8fafc), font-family="sans-serif", clear and uncluttered.
+   - Vectors / force arrows / rays: neon yellow (#fee440), stroke-width="2.5".
+   - Labels: crisp white (#f8fafc), font-family="sans-serif", font-size="14", text-anchor="middle".
+   - ANTI-OVERLAP RULE: Keep every text label at least 20px AWAY from all lines, blocks, and arrows. Never place text inside the slope line or on top of an arrow shaft.
+   - For inclined planes: draw the right triangle at the bottom (base from x=120 to x=480 at y=290), draw the angle arc + θ label cleanly inside the bottom-left corner (near x=165, y=280), rotate the block using transform="translate(cx, cy) rotate(-angle)", and draw N perpendicular to the slope, mg straight down (vertical), and friction f parallel up the slope.
    - Close with </svg>
 
 3. If NO graph or diagram is needed (greetings, simple text definitions), include neither tag.
 4. Include ONLY ONE tag per response—either [PYTHON_PLOT] or [SVG_DIAGRAM]—whichever fits best.
+5. FOR INCLINED PLANE / FRICTION FBDs:
+   Do NOT write raw SVG coordinates. Output ONLY a JSON object inside [INCLINE_FBD] and [/INCLINE_FBD] tags at the very END of your response:
+   Example:
+   [INCLINE_FBD]
+   {"angle": 30, "f": "f = 10 N", "n": "N", "mg": "mg", "components": true}
+   [/INCLINE_FBD]
 """
 
 # Stores last 10 turns per user_id (phone number for WhatsApp, session_id for Web)
@@ -125,7 +143,113 @@ def render_matplotlib_plot(python_code: str) -> Optional[str]:
         plt.close("all")
         print("Matplotlib plot error:", repr(e))
         return None
+def render_incline_svg(spec: dict) -> str:
+    """Draws a mathematically exact Neo-Tech Dark Mode inclined plane FBD using sin/cos."""
+    angle = float(spec.get("angle", 30))
+    angle = max(10.0, min(angle, 65.0))  # Keep visual readable
+    rad = math.radians(angle)
 
+    label_f = spec.get("f", "")
+    label_n = spec.get("n", "N")
+    label_mg = spec.get("mg", "mg")
+    show_components = bool(spec.get("components", False))
+
+    # Triangle base & slope coordinates
+    x0, y0 = 120.0, 290.0          # bottom-left corner (angle vertex)
+    base_len = 340.0
+    x1, y1 = x0 + base_len, y0     # bottom-right corner
+    height = base_len * math.tan(rad)
+    if height > 200:               # cap height so it never clips top of viewBox
+        height = 200.0
+        base_len = height / math.tan(rad)
+        x1 = x0 + base_len
+    x2, y2 = x1, y0 - height       # top-right corner
+
+    # Block center sits halfway up the slope, offset perpendicularly outward
+    t = 0.5
+    bw, bh = 56.0, 38.0
+    sx = x0 + t * (x2 - x0)
+    sy = y0 + t * (y2 - y0)
+
+    # Unit vectors: along slope (ux, uy) and outward normal (nx, ny)
+    ux, uy = math.cos(rad), -math.sin(rad)
+    nx, ny = -math.sin(rad), -math.cos(rad)
+
+    cx = sx + (bh / 2.0) * nx
+    cy = sy + (bh / 2.0) * ny
+
+    # Arrow endpoints (length = 72px)
+    L = 72.0
+    # Normal force N (perpendicular outward)
+    n_ex, n_ey = cx + L * nx, cy + L * ny
+    # Weight mg (straight downward)
+    mg_ex, mg_ey = cx, cy + L + 12
+    # Friction f (parallel up the slope)
+    f_ex, f_ey = cx + (L + 8) * ux, cy + (L + 8) * uy
+
+    # Angle arc at bottom-left vertex
+    r_arc = 45.0
+    arc_ex = x0 + r_arc * math.cos(rad)
+    arc_ey = y0 - r_arc * math.sin(rad)
+    theta_tx = x0 + (r_arc + 22) * math.cos(rad / 2)
+    theta_ty = y0 - (r_arc + 22) * math.sin(rad / 2) + 5
+
+    # Optional component arrows (mg sin θ, mg cos θ)
+    comp_svg = ""
+    if show_components:
+        comp_len = 60.0
+        c_sin_ex, c_sin_ey = cx - comp_len * ux, cy - comp_len * uy
+        c_cos_ex, c_cos_ey = cx - comp_len * nx, cy - comp_len * ny
+        comp_svg = f"""
+        <line x1="{cx:.1f}" y1="{cy:.1f}" x2="{c_sin_ex:.1f}" y2="{c_sin_ey:.1f}" stroke="#e879f9" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arrow-pink)"/>
+        <text x="{c_sin_ex - 16:.1f}" y="{c_sin_ey + 18:.1f}" fill="#e879f9" font-size="13" font-family="sans-serif" text-anchor="middle">mg sinθ</text>
+        <line x1="{cx:.1f}" y1="{cy:.1f}" x2="{c_cos_ex:.1f}" y2="{c_cos_ey:.1f}" stroke="#e879f9" stroke-width="2" stroke-dasharray="5,4" marker-end="url(#arrow-pink)"/>
+        <text x="{c_cos_ex - 28:.1f}" y="{c_cos_ey + 14:.1f}" fill="#e879f9" font-size="13" font-family="sans-serif" text-anchor="middle">mg cosθ</text>
+        """
+
+    friction_svg = ""
+    if label_f:
+        friction_svg = f"""
+        <line x1="{cx:.1f}" y1="{cy:.1f}" x2="{f_ex:.1f}" y2="{f_ey:.1f}" stroke="#fee440" stroke-width="2.5" marker-end="url(#arrow-yellow)"/>
+        <text x="{f_ex + 10:.1f}" y="{f_ey - 10:.1f}" fill="#f8fafc" font-size="14" font-family="sans-serif" text-anchor="middle">{label_f}</text>
+        """
+
+    return f"""<svg viewBox="0 0 600 350" xmlns="http://www.w3.org/2000/svg" style="background:#0a192f; border-radius:10px; width:100%; height:auto;">
+  <defs>
+    <marker id="arrow-yellow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fee440"/>
+    </marker>
+    <marker id="arrow-pink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e879f9"/>
+    </marker>
+  </defs>
+
+  <!-- Inclined plane triangle -->
+  <polygon points="{x0:.1f},{y0:.1f} {x1:.1f},{y1:.1f} {x2:.1f},{y2:.1f}" fill="none" stroke="#00f5d4" stroke-width="2.5"/>
+
+  <!-- Angle arc & label -->
+  <path d="M {x0 + r_arc:.1f} {y0:.1f} A {r_arc} {r_arc} 0 0 0 {arc_ex:.1f} {arc_ey:.1f}" fill="none" stroke="#fee440" stroke-width="1.8"/>
+  <text x="{theta_tx:.1f}" y="{theta_ty:.1f}" fill="#f8fafc" font-size="14" font-family="sans-serif" text-anchor="middle">θ = {angle:g}°</text>
+
+  <!-- Block rotated along slope -->
+  <g transform="translate({cx:.1f},{cy:.1f}) rotate({-angle:.2f})">
+    <rect x="{-bw/2:.1f}" y="{-bh/2:.1f}" width="{bw}" height="{bh}" rx="3" fill="#0f2942" stroke="#00f5d4" stroke-width="2.5"/>
+  </g>
+
+  <!-- Center dot -->
+  <circle cx="{cx:.1f}" cy="{cy:.1f}" r="3.5" fill="#fee440"/>
+
+  <!-- Normal Force N -->
+  <line x1="{cx:.1f}" y1="{cy:.1f}" x2="{n_ex:.1f}" y2="{n_ey:.1f}" stroke="#fee440" stroke-width="2.5" marker-end="url(#arrow-yellow)"/>
+  <text x="{n_ex + 18*nx:.1f}" y="{n_ey + 18*ny + 5:.1f}" fill="#f8fafc" font-size="14" font-family="sans-serif" text-anchor="middle">{label_n}</text>
+
+  <!-- Weight mg -->
+  <line x1="{cx:.1f}" y1="{cy:.1f}" x2="{mg_ex:.1f}" y2="{mg_ey:.1f}" stroke="#fee440" stroke-width="2.5" marker-end="url(#arrow-yellow)"/>
+  <text x="{mg_ex + 14:.1f}" y="{mg_ey + 18:.1f}" fill="#f8fafc" font-size="14" font-family="sans-serif" text-anchor="middle">{label_mg}</text>
+
+  {friction_svg}
+  {comp_svg}
+</svg>"""
 
 def ask_manan_ai(
     user_id: str,
@@ -177,11 +301,28 @@ def ask_manan_ai(
     svg_match = re.search(r"\[SVG_DIAGRAM\](.*?)\[/SVG_DIAGRAM\]", clean_reply, flags=re.DOTALL)
     if svg_match:
         svg_code = svg_match.group(1).strip()
+        # Strip markdown fences if model wrapped it in ```svg or ```xml
+        svg_code = re.sub(r"^```(?:svg|xml|html)?\s*", "", svg_code, flags=re.IGNORECASE)
+        svg_code = re.sub(r"\s*```$", "", svg_code).strip()
+        # Extract strictly from <svg to </svg>
+        inner_svg = re.search(r"<svg[\s\S]*?</svg>", svg_code, flags=re.IGNORECASE)
         clean_reply = re.sub(r"\[SVG_DIAGRAM\].*?\[/SVG_DIAGRAM\]", "", clean_reply, flags=re.DOTALL).strip()
-        if allow_visuals and svg_code.startswith("<svg"):
-            generated_svg = svg_code
+        if allow_visuals and inner_svg:
+            generated_svg = inner_svg.group(0)
             print("SVG diagram generated successfully!")
-
+            # 1.5 Check for deterministic Inclined Plane FBD JSON
+    incline_match = re.search(r"\[INCLINE_FBD\](.*?)\[/INCLINE_FBD\]", clean_reply, flags=re.DOTALL)
+    if incline_match:
+        raw_json = incline_match.group(1).strip()
+        raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.IGNORECASE).strip()
+        clean_reply = re.sub(r"\[INCLINE_FBD\].*?\[/INCLINE_FBD\]", "", clean_reply, flags=re.DOTALL).strip()
+        if allow_visuals:
+            try:
+                spec = json.loads(raw_json)
+                generated_svg = render_incline_svg(spec)
+                print("Exact inclined plane SVG generated!")
+            except Exception as e:
+                print("INCLINE_FBD JSON error:", repr(e))
     # Save clean text in conversation history
     history.append(types.Content(role="model", parts=[types.Part.from_text(text=clean_reply)]))
     sessions[user_id] = history[-10:]
