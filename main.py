@@ -31,7 +31,7 @@ client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
 WHATSAPP_PHONE_ID = os.getenv("WHATSAPP_PHONE_ID")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "manan_physics_verify_2026")
-MODEL_ID = "gemini-2.5-flash"  # Changed from gemini-3.5-flash-lite for stability
+MODEL_ID = "gemini-3.5-flash-lite"  # Changed from gemini-3.5-flash-lite for stability
 IMAGE_MODEL_ID = "gemini-2.5-flash-image"  # Native Gemini image generation
 
 SYSTEM_PROMPT = """
