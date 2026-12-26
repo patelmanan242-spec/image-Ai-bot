@@ -31,8 +31,7 @@ client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
 WHATSAPP_PHONE_ID = os.getenv("WHATSAPP_PHONE_ID")
 VERIFY_TOKEN = os.getenv("VERIFY_TOKEN", "manan_physics_verify_2026")
-MODEL_ID = "gemini-3.5-flash-lite"  # Changed from gemini-3.5-flash-lite for stability
-IMAGE_MODEL_ID = "gemini-2.5-flash-image"  # Native Gemini image generation
+MODEL_ID = "gemini-3.5-flash-lite"
 
 SYSTEM_PROMPT = """
 You are "Learn Physics with Manan AI", an energetic, crystal-clear Socratic Physics tutor for Class 9-12 Boards, JEE, NEET, and GUJCET.
@@ -52,39 +51,21 @@ LANGUAGE & SCRIPT RULES:
 3. Keep technical Physics terms in English brackets for clarity where helpful, e.g., દોલનો (Oscillations), આવર્તકાળ (Time Period), મધ્યસ્થ સ્થાન (Mean Position).
 
 VISUAL DIAGRAM & GRAPH GENERATION RULE:
-1. Whenever a student asks for a diagram/graph OR when a concept, graph (like SHM displacement-time, velocity-time, projectile trajectory, V-I curve), ray diagram, circuit diagram, or free-body diagram (FBD) becomes much clearer with a visual illustration, DO NOT draw ASCII/Unicode text sketches and NEVER claim you cannot generate images.
-2. Instead, at the very END of your response, add a single special tag in this exact format:
-[IMAGE_PROMPT: <detailed visual description of the physics diagram or graph>]
-3. Guidelines for <detailed visual description>:
-   - Always write the prompt inside [IMAGE_PROMPT: ...] in clear English (even if the explanation is in Gujarati).
-   - Style instruction to include: "Clean educational physics textbook diagram on a dark navy background (#0a192f), glowing cyan (#00f5d4) main curves/lines, neon yellow (#fee440) vectors/highlights, crisp white labels and axes, high contrast, uncluttered."
-   - Specify exact labels (e.g., "Sine wave starting at origin (0,0), y-axis labeled Displacement (x) with +A and -A, x-axis labeled Time (t) with T/4, T/2, 3T/4, T").
-4. If NO visual diagram or graph is needed (e.g., greetings, simple definitions, or pure algebraic calculation), do NOT include the [IMAGE_PROMPT: ...] tag.
+1. Whenever a student asks for a diagram/graph OR when a concept, graph (SHM x-t/v-t/a-t curves, projectile motion, V-I curve, P-V diagram), ray diagram, circuit diagram, or free-body diagram (FBD) becomes clearer with a visual, DO NOT draw ASCII/text sketches and NEVER say you cannot generate images.
+2. Instead, generate a clean, mathematically accurate SVG diagram directly at the END of your response wrapped inside [SVG_DIAGRAM] and [/SVG_DIAGRAM] tags.
+3. Exact SVG styling rules:
+   - Start with: <svg viewBox="0 0 600 350" xmlns="http://www.w3.org/2000/svg" style="background:#0a192f; border-radius:10px; width:100%; height:auto;">
+   - Background: dark navy (#0a192f).
+   - Main curves / waveforms / wires: glowing cyan (#00f5d4), stroke-width="2.5".
+   - Vectors / highlights / peak markers / dashed lines: neon yellow (#fee440).
+   - Axes, grids, and crisp labels: white (#f8fafc) and soft gray (#94a3b8), font-family="sans-serif".
+   - Keep labels clear, uncluttered, and mathematically accurate (e.g., +A, -A, T/4, T/2, 3T/4, T, ωt, mg, N, f).
+   - Close with </svg>
+4. If NO visual diagram or graph is needed (e.g., greetings or pure definitions), do NOT include [SVG_DIAGRAM].
 """
 
 # Stores last 10 turns per user_id (phone number for WhatsApp, session_id for Web)
 sessions: dict[str, list[types.Content]] = defaultdict(list)
-
-
-def generate_physics_diagram(image_prompt: str) -> Optional[str]:
-    """Generates a Physics diagram/graph from prompt and returns Base64 PNG string."""
-    try:
-        print("Generating image with prompt:", image_prompt)
-        response = client.models.generate_content(
-            model=IMAGE_MODEL_ID,
-            contents=image_prompt,
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-            ),
-        )
-        for part in response.candidates[0].content.parts:
-            if part.inline_data is not None and part.inline_data.data:
-                print("Image generated successfully!")
-                return base64.b64encode(part.inline_data.data).decode("utf-8")
-        print("No inline_data image returned in response.")
-    except Exception as e:
-        print("Image generation error:", repr(e))
-    return None
 
 
 def ask_manan_ai(
@@ -92,7 +73,7 @@ def ask_manan_ai(
     user_text: str = "",
     image_bytes: Optional[bytes] = None,
     mime_type: str = "image/jpeg",
-    allow_image_gen: bool = True,
+    allow_svg: bool = True,
 ) -> Tuple[str, Optional[str]]:
     history = sessions[user_id][-10:]
 
@@ -120,27 +101,24 @@ def ask_manan_ai(
     )
     raw_reply = response.text or "Let's try that physics question again—could you rephrase or resend it?"
 
-    # Check if Gemini requested a diagram/graph via [IMAGE_PROMPT: ...]
-    generated_image_b64: Optional[str] = None
-    match = re.search(r"\[IMAGE_PROMPT:\s*(.*?)\]", raw_reply, flags=re.DOTALL)
+    # Check if Gemini generated an SVG diagram inside [SVG_DIAGRAM]...[/SVG_DIAGRAM]
+    generated_svg: Optional[str] = None
+    match = re.search(r"\[SVG_DIAGRAM\](.*?)\[/SVG_DIAGRAM\]", raw_reply, flags=re.DOTALL)
 
     if match:
-        image_prompt = match.group(1).strip()
-        print("Matched [IMAGE_PROMPT]:", image_prompt)
-        # Strip the secret tag so the user never sees raw [IMAGE_PROMPT: ...] text
-        clean_reply = re.sub(r"\[IMAGE_PROMPT:\s*.*?\]", "", raw_reply, flags=re.DOTALL).strip()
-
-        if allow_image_gen and image_prompt:
-            generated_image_b64 = generate_physics_diagram(image_prompt)
+        svg_code = match.group(1).strip()
+        clean_reply = re.sub(r"\[SVG_DIAGRAM\].*?\[/SVG_DIAGRAM\]", "", raw_reply, flags=re.DOTALL).strip()
+        if allow_svg and svg_code.startswith("<svg"):
+            generated_svg = svg_code
+            print("SVG diagram generated successfully!")
     else:
-        print("No [IMAGE_PROMPT] tag found in model reply.")
         clean_reply = raw_reply
 
     # Save clean text in conversation history
     history.append(types.Content(role="model", parts=[types.Part.from_text(text=clean_reply)]))
     sessions[user_id] = history[-10:]
 
-    return clean_reply, generated_image_b64
+    return clean_reply, generated_svg
 
 
 # ---------- WEB BOT ENDPOINT ----------
@@ -159,16 +137,16 @@ async def web_chat(req: WebChatRequest):
         b64_data = req.image.split(",", 1)[1] if "," in req.image else req.image
         image_bytes = base64.b64decode(b64_data)
 
-    reply, generated_img = ask_manan_ai(
+    reply, generated_svg = ask_manan_ai(
         user_id=f"web_{req.session_id}",
         user_text=req.message,
         image_bytes=image_bytes,
         mime_type=req.mime_type,
-        allow_image_gen=True,
+        allow_svg=True,
     )
     return {
         "reply": reply,
-        "image": generated_img,  # Base64 PNG string if generated, else None
+        "svg": generated_svg,  # Raw SVG string if generated, else None
     }
 
 
@@ -203,7 +181,7 @@ async def whatsapp_webhook(request: Request):
                 reply_text, _ = ask_manan_ai(
                     f"wa_{sender}",
                     user_text=user_text,
-                    allow_image_gen=False,  # WhatsApp text reply mate fast rakhva
+                    allow_svg=False,  # WhatsApp text reply mate fast rakhva
                 )
 
             elif msg_type == "image":
@@ -230,7 +208,7 @@ async def whatsapp_webhook(request: Request):
                     user_text=caption,
                     image_bytes=img_resp.content,
                     mime_type=mime_type,
-                    allow_image_gen=False,
+                    allow_svg=False,
                 )
 
             else:
