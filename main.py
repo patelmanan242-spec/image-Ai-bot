@@ -1,6 +1,7 @@
 from fastapi.responses import FileResponse, PlainTextResponse
 import os
 import re
+import io
 import base64
 from collections import defaultdict
 from typing import Optional, Tuple
@@ -11,6 +12,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from google import genai
 from google.genai import types
+
+# Headless Matplotlib backend for Render server (NO GUI)
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
 
 load_dotenv()
 
@@ -50,22 +57,74 @@ LANGUAGE & SCRIPT RULES:
 2. NEVER reply in Romanized Gujarati (Latin script) when explaining in Gujarati. 
 3. Keep technical Physics terms in English brackets for clarity where helpful, e.g., દોલનો (Oscillations), આવર્તકાળ (Time Period), મધ્યસ્થ સ્થાન (Mean Position).
 
-VISUAL DIAGRAM & GRAPH GENERATION RULE:
-1. Whenever a student asks for a diagram/graph OR when a concept, graph (SHM x-t/v-t/a-t curves, projectile motion, V-I curve, P-V diagram), ray diagram, circuit diagram, or free-body diagram (FBD) becomes clearer with a visual, DO NOT draw ASCII/text sketches and NEVER say you cannot generate images.
-2. Instead, generate a clean, mathematically accurate SVG diagram directly at the END of your response wrapped inside [SVG_DIAGRAM] and [/SVG_DIAGRAM] tags.
-3. Exact SVG styling rules:
+VISUALIZATION RULES (HYBRID ENGINE — FOLLOW STRICTLY):
+Never draw ASCII/text sketches and never claim you cannot generate images/graphs.
+
+1. FOR MATHEMATICAL GRAPHS (SHM x-t / v-t / a-t curves, kinematics s-t / v-t / a-t, projectile trajectory, V-I curve, P-V diagram, decay curve, wave superposition, resonance curve, etc.):
+   Output a complete, clean Python Matplotlib + NumPy script inside [PYTHON_PLOT] and [/PYTHON_PLOT] tags at the very END of your response.
+   Strict rules for the Python script:
+   - `np` (numpy) and `plt` (matplotlib.pyplot) are ALREADY imported. Do NOT call `plt.show()` or `plt.savefig()`.
+   - Do NOT import `os`, `sys`, `subprocess`, or any external library.
+   - Use Neo-Tech Dark Mode styling:
+     - Figure facecolor: '#0a192f', Axes facecolor: '#0a192f'
+     - Main curve color: glowing cyan '#00f5d4', linewidth=2.5
+     - Secondary curves / highlights / peaks: neon yellow '#fee440', magenta '#e879f9'
+     - Spines, ticks, labels, title: white '#f8fafc'
+     - Grid: color='#1e293b', linestyle='--', alpha=0.8
+   - Always include crisp axis labels with units, exact ticks (e.g., 0, T/4, T/2, 3T/4, T), horizontal/vertical reference lines at 0, and `plt.tight_layout()`.
+
+2. FOR CONCEPTUAL FIGURES & DIAGRAMS (Free-Body Diagrams / FBD, inclined plane, pulley systems, electrical circuits, ray optics / mirrors / lenses, spring-mass systems, vectors):
+   Output a clean vector SVG inside [SVG_DIAGRAM] and [/SVG_DIAGRAM] tags at the very END of your response.
+   Strict rules for SVG:
    - Start with: <svg viewBox="0 0 600 350" xmlns="http://www.w3.org/2000/svg" style="background:#0a192f; border-radius:10px; width:100%; height:auto;">
    - Background: dark navy (#0a192f).
-   - Main curves / waveforms / wires: glowing cyan (#00f5d4), stroke-width="2.5".
-   - Vectors / highlights / peak markers / dashed lines: neon yellow (#fee440).
-   - Axes, grids, and crisp labels: white (#f8fafc) and soft gray (#94a3b8), font-family="sans-serif".
-   - Keep labels clear, uncluttered, and mathematically accurate (e.g., +A, -A, T/4, T/2, 3T/4, T, ωt, mg, N, f).
+   - Main outlines / wires / surfaces: glowing cyan (#00f5d4), stroke-width="2.5".
+   - Vectors / force arrows / rays / highlights: neon yellow (#fee440).
+   - Labels: crisp white (#f8fafc), font-family="sans-serif", clear and uncluttered.
    - Close with </svg>
-4. If NO visual diagram or graph is needed (e.g., greetings or pure definitions), do NOT include [SVG_DIAGRAM].
+
+3. If NO graph or diagram is needed (greetings, simple text definitions), include neither tag.
+4. Include ONLY ONE tag per response—either [PYTHON_PLOT] or [SVG_DIAGRAM]—whichever fits best.
 """
 
 # Stores last 10 turns per user_id (phone number for WhatsApp, session_id for Web)
 sessions: dict[str, list[types.Content]] = defaultdict(list)
+
+
+def render_matplotlib_plot(python_code: str) -> Optional[str]:
+    """Safely executes Gemini-generated Matplotlib/NumPy code and returns a Base64 PNG string."""
+    # Remove markdown code fences if the model included ```python ... ```
+    python_code = re.sub(r"^```(?:python)?\s*", "", python_code.strip())
+    python_code = re.sub(r"\s*```$", "", python_code.strip())
+    # Remove plt.show() so it never blocks
+    python_code = python_code.replace("plt.show()", "")
+
+    plt.close("all")
+    try:
+        # Restricted execution namespace with only numpy & matplotlib
+        exec_globals = {
+            "__builtins__": __builtins__,
+            "np": np,
+            "plt": plt,
+        }
+        exec(python_code, exec_globals)
+
+        buf = io.BytesIO()
+        plt.savefig(
+            buf,
+            format="png",
+            dpi=150,
+            facecolor="#0a192f",
+            bbox_inches="tight",
+        )
+        buf.seek(0)
+        plt.close("all")
+        print("Matplotlib graph generated successfully!")
+        return base64.b64encode(buf.read()).decode("utf-8")
+    except Exception as e:
+        plt.close("all")
+        print("Matplotlib plot error:", repr(e))
+        return None
 
 
 def ask_manan_ai(
@@ -73,8 +132,9 @@ def ask_manan_ai(
     user_text: str = "",
     image_bytes: Optional[bytes] = None,
     mime_type: str = "image/jpeg",
-    allow_svg: bool = True,
-) -> Tuple[str, Optional[str]]:
+    allow_visuals: bool = True,
+) -> Tuple[str, Optional[str], Optional[str]]:
+    """Returns (clean_reply, image_b64_from_matplotlib, svg_code)."""
     history = sessions[user_id][-10:]
 
     user_parts = []
@@ -101,24 +161,32 @@ def ask_manan_ai(
     )
     raw_reply = response.text or "Let's try that physics question again—could you rephrase or resend it?"
 
-    # Check if Gemini generated an SVG diagram inside [SVG_DIAGRAM]...[/SVG_DIAGRAM]
+    generated_image_b64: Optional[str] = None
     generated_svg: Optional[str] = None
-    match = re.search(r"\[SVG_DIAGRAM\](.*?)\[/SVG_DIAGRAM\]", raw_reply, flags=re.DOTALL)
+    clean_reply = raw_reply
 
-    if match:
-        svg_code = match.group(1).strip()
-        clean_reply = re.sub(r"\[SVG_DIAGRAM\].*?\[/SVG_DIAGRAM\]", "", raw_reply, flags=re.DOTALL).strip()
-        if allow_svg and svg_code.startswith("<svg"):
+    # 1. Check for Matplotlib Python graph
+    plot_match = re.search(r"\[PYTHON_PLOT\](.*?)\[/PYTHON_PLOT\]", clean_reply, flags=re.DOTALL)
+    if plot_match:
+        py_code = plot_match.group(1).strip()
+        clean_reply = re.sub(r"\[PYTHON_PLOT\].*?\[/PYTHON_PLOT\]", "", clean_reply, flags=re.DOTALL).strip()
+        if allow_visuals and py_code:
+            generated_image_b64 = render_matplotlib_plot(py_code)
+
+    # 2. Check for SVG Physics diagram (FBD, Circuits, Ray Optics)
+    svg_match = re.search(r"\[SVG_DIAGRAM\](.*?)\[/SVG_DIAGRAM\]", clean_reply, flags=re.DOTALL)
+    if svg_match:
+        svg_code = svg_match.group(1).strip()
+        clean_reply = re.sub(r"\[SVG_DIAGRAM\].*?\[/SVG_DIAGRAM\]", "", clean_reply, flags=re.DOTALL).strip()
+        if allow_visuals and svg_code.startswith("<svg"):
             generated_svg = svg_code
             print("SVG diagram generated successfully!")
-    else:
-        clean_reply = raw_reply
 
     # Save clean text in conversation history
     history.append(types.Content(role="model", parts=[types.Part.from_text(text=clean_reply)]))
     sessions[user_id] = history[-10:]
 
-    return clean_reply, generated_svg
+    return clean_reply, generated_image_b64, generated_svg
 
 
 # ---------- WEB BOT ENDPOINT ----------
@@ -133,20 +201,20 @@ class WebChatRequest(BaseModel):
 async def web_chat(req: WebChatRequest):
     image_bytes = None
     if req.image:
-        # Strip data URL prefix if present (e.g., "data:image/jpeg;base64,...")
         b64_data = req.image.split(",", 1)[1] if "," in req.image else req.image
         image_bytes = base64.b64decode(b64_data)
 
-    reply, generated_svg = ask_manan_ai(
+    reply, generated_img, generated_svg = ask_manan_ai(
         user_id=f"web_{req.session_id}",
         user_text=req.message,
         image_bytes=image_bytes,
         mime_type=req.mime_type,
-        allow_svg=True,
+        allow_visuals=True,
     )
     return {
         "reply": reply,
-        "svg": generated_svg,  # Raw SVG string if generated, else None
+        "image": generated_img,  # Base64 PNG from Matplotlib (accurate graphs)
+        "svg": generated_svg,      # Raw SVG (FBD, Circuits, Ray Optics)
     }
 
 
@@ -178,10 +246,10 @@ async def whatsapp_webhook(request: Request):
         async with httpx.AsyncClient() as http:
             if msg_type == "text":
                 user_text = msg["text"]["body"]
-                reply_text, _ = ask_manan_ai(
+                reply_text, _, _ = ask_manan_ai(
                     f"wa_{sender}",
                     user_text=user_text,
-                    allow_svg=False,  # WhatsApp text reply mate fast rakhva
+                    allow_visuals=False,
                 )
 
             elif msg_type == "image":
@@ -203,12 +271,12 @@ async def whatsapp_webhook(request: Request):
                     headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"},
                     timeout=20.0,
                 )
-                reply_text, _ = ask_manan_ai(
+                reply_text, _, _ = ask_manan_ai(
                     f"wa_{sender}",
                     user_text=caption,
                     image_bytes=img_resp.content,
                     mime_type=mime_type,
-                    allow_svg=False,
+                    allow_visuals=False,
                 )
 
             else:
